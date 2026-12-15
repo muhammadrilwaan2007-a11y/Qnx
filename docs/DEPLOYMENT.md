@@ -6,7 +6,7 @@ This guide explains how to deploy **TimeVault RT** publicly with the **React + V
 
 ## Architecture Overview & Honest Limitations
 
-- **Vercel (Frontend):** Hosts the static Vite SPA (`dist/`), with [vercel.json](../vercel.json) handling SPA fallback rewrites so direct navigation and browser refresh work on `/`, `/laboratory`, `/vault/TV-0001`, `/replay`, `/compare`, `/reports/:id`, and `/settings`.
+- **Vercel (Frontend):** Hosts `frontend/` as a static Vite SPA (`frontend/dist/`), with [frontend/vercel.json](../frontend/vercel.json) handling SPA fallback rewrites so direct navigation and browser refresh work on `/`, `/laboratory`, `/vault/TV-0001`, `/replay`, `/compare`, `/reports/:id`, and `/settings`.
 - **Render (Backend Web Service):** Hosts `backend/` as a persistent Node.js (`>=22.13.0`) web service with an attached Render Persistent Disk at `/var/data` for SQLite (`timevault.db`), serving REST APIs and WebSocket/Socket.IO telemetry.
 - **Important TCP Port 7000 Limitation on Render:**
   - **Render Web Services only route public HTTPS/WSS traffic to `PORT` (e.g. `10000`). They do NOT expose arbitrary raw inbound TCP ports such as `TCP_PORT=7000` to external devices.**
@@ -55,11 +55,11 @@ You can either deploy using the root [render.yaml](../render.yaml) Blueprint or 
 
 ---
 
-## Step 2: Deploy Frontend on Vercel (`.`)
+## Step 2: Deploy Frontend on Vercel (`frontend/`)
 
 1. In the **Vercel Dashboard**, click **Add New...** -> **Project** and import `https://github.com/muhammadrilwaan2007-a11y/Qnx.git`.
-2. Configure Build & Output Settings (Vercel reads [vercel.json](../vercel.json) automatically):
-   - **Root Directory:** `.` *(repository root)*
+2. Configure Build & Output Settings (Vercel reads [frontend/vercel.json](../frontend/vercel.json) automatically when Root Directory is set to `frontend`):
+   - **Root Directory:** `frontend`
    - **Framework Preset:** `Vite`
    - **Build Command:** `npm run build`
    - **Output Directory:** `dist`
