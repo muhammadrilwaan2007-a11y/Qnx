@@ -44,19 +44,21 @@ Copy `bin/timevault-agent` to your QNX 8.0 target and run:
 ./timevault-agent \
   --host 192.168.1.50 \
   --port 7000 \
-  --target QNX-800-NODE-01 \
-  --token change-me-qnx-target-token \
-  --buffer 4096
+  --target-id QNX-800-NODE-01 \
+  --token replace_with_local_secret \
+  --fault none
 ```
 
 ### Supported CLI Options
 
-- `--host <ip|hostname>`: Host backend IP (default `127.0.0.1`)
+- `--host <ip|hostname>`: Host backend IP (default `192.168.122.1`)
 - `--port <port>`: Host TCP NDJSON port (default `7000`)
-- `--target <id>`: Target identifier (default `QNX-800-NODE-01`)
-- `--token <token>`: Optional auth token matching backend `QNX_TARGET_TOKEN`
-- `--buffer <count>`: Circular buffer capacity in events (default `4096`)
-- `--period-ms <ms>`: Base sensor/control tick period in ms (default `200`, minimum `20`)
+- `--target-id <id>`: Target identifier (default `QNX-800-NODE-01`)
+- `--token <token>`: Auth token matching backend `QNX_TARGET_TOKEN`
+- `--fault <none|priority_inversion|cpu_overload|ipc_timeout|execution_delay>`: Optional startup fault scenario
+- `--help`: Print usage summary
+
+*(Note: Circular buffer capacity is configured at build time via `TV_DEFAULT_BUFFER_CAPACITY`, default `4096`.)*
 
 ## Safety & Honest Capability Notes
 

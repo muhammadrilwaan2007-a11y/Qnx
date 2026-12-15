@@ -64,10 +64,9 @@ chmod +x /tmp/timevault-agent
 /tmp/timevault-agent \
   --host <HOST_IP> \
   --port 7000 \
-  --target QNX-800-NODE-01 \
+  --target-id QNX-800-NODE-01 \
   --token <MATCHING_QNX_TARGET_TOKEN> \
-  --buffer 4096 \
-  --period-ms 200
+  --fault none
 ```
 
 4. Check stdout logs for explicit capability verification:

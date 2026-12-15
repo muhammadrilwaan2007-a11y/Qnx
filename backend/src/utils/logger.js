@@ -5,6 +5,9 @@ const REDACTED_KEYS = new Set([
   'token',
   'authToken',
   'authorization',
+  'x-control-token',
+  'password',
+  'secret',
   'apiKey',
 ]);
 

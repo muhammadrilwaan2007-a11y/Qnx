@@ -2,6 +2,8 @@
 #define TIMEVAULT_FAULT_INJECTOR_H
 
 #include "task_manager.h"
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -35,8 +37,13 @@ typedef struct {
 typedef struct {
     tv_task_manager_t *tm;
     pthread_mutex_t lock;
-    volatile bool active;
+    bool lock_initialized;
+    atomic_bool active;
+    atomic_bool cancel_requested;
+    pthread_t runner_thread;
+    bool runner_needs_join;
     tv_fault_scenario_t current_scenario;
+    tv_fault_params_t active_params;
 } tv_fault_injector_t;
 
 int tv_fi_init(tv_fault_injector_t *fi, tv_task_manager_t *tm);

@@ -66,15 +66,38 @@ int main(int argc, char **argv) {
     tv_fault_injector_t fi;
     tv_transport_t transport;
 
+    bool rec_ok = false, dm_ok = false, tm_ok = false, fi_ok = false, tr_ok = false;
+    int exit_code = 1;
+
     if (tv_recorder_init(&recorder, target_id, session_id, TV_DEFAULT_BUFFER_CAPACITY) != 0) {
         fprintf(stderr, "Failed to initialize TimeVault recorder\n");
-        return 1;
+        goto cleanup;
     }
+    rec_ok = true;
 
-    tv_dm_init(&dm);
-    tv_tm_init(&tm, &recorder, &dm, on_incident_captured, &transport);
-    tv_fi_init(&fi, &tm);
-    tv_transport_init(&transport, host, port, token, &recorder, &tm, &fi);
+    if (tv_dm_init(&dm) != 0) {
+        fprintf(stderr, "Failed to initialize deadline monitor\n");
+        goto cleanup;
+    }
+    dm_ok = true;
+
+    if (tv_tm_init(&tm, &recorder, &dm, on_incident_captured, &transport) != 0) {
+        fprintf(stderr, "Failed to initialize task manager\n");
+        goto cleanup;
+    }
+    tm_ok = true;
+
+    if (tv_fi_init(&fi, &tm) != 0) {
+        fprintf(stderr, "Failed to initialize fault injector\n");
+        goto cleanup;
+    }
+    fi_ok = true;
+
+    if (tv_transport_init(&transport, host, port, token, &recorder, &tm, &fi) != 0) {
+        fprintf(stderr, "Failed to initialize transport worker\n");
+        goto cleanup;
+    }
+    tr_ok = true;
 
     printf("TimeVault RT native agent starting...\n");
     printf("  Target ID     : %s\n", target_id);
@@ -86,15 +109,15 @@ int main(int argc, char **argv) {
 
     if (tv_transport_start(&transport) != 0) {
         fprintf(stderr, "Failed to start transport worker\n");
-        return 1;
+        goto cleanup;
     }
 
     if (tv_tm_start(&tm) != 0) {
         fprintf(stderr, "Failed to start real-time task threads\n");
-        return 1;
+        goto cleanup;
     }
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < TV_TASK_COUNT; i++) {
         printf("  Task %-8s : %s\n", tm.tasks[i].id, tm.tasks[i].sched_note);
     }
 
@@ -125,16 +148,18 @@ int main(int argc, char **argv) {
         }
     }
 
+    exit_code = 0;
     struct timespec sleep_ts = { .tv_sec = 0, .tv_nsec = 200000000L };
     while (g_keep_running) {
         nanosleep(&sleep_ts, NULL);
     }
 
+cleanup:
     printf("\nShutting down TimeVault RT native agent...\n");
-    tv_fi_destroy(&fi);
-    tv_tm_destroy(&tm);
-    tv_transport_destroy(&transport);
-    tv_dm_destroy(&dm);
-    tv_recorder_destroy(&recorder);
-    return 0;
+    if (fi_ok) tv_fi_destroy(&fi);
+    if (tm_ok) tv_tm_destroy(&tm);
+    if (tr_ok) tv_transport_destroy(&transport);
+    if (dm_ok) tv_dm_destroy(&dm);
+    if (rec_ok) tv_recorder_destroy(&recorder);
+    return exit_code;
 }

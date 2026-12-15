@@ -42,14 +42,28 @@ class TcpIngestionServer {
     const parser = new NdjsonParser(env.MAX_MESSAGE_BYTES);
     const connectionState = {
       authenticated: false,
+      rejected: false,
+      targetId: null,
+      sessionId: null,
       remoteAddress: socket.remoteAddress,
     };
 
-    targetProtocol.attachSocket(socket);
     logger.info('Inbound TCP connection on QNX ingestion port', {
       remoteAddress: socket.remoteAddress,
       remotePort: socket.remotePort,
     });
+
+    // Close idle unauthenticated sockets after handshake timeout
+    const authTimer = setTimeout(() => {
+      if (!connectionState.authenticated && !socket.destroyed) {
+        logger.warn('Closing unauthenticated QNX TCP socket after handshake timeout', {
+          remoteAddress: socket.remoteAddress,
+        });
+        targetProtocol._sendError(socket, 'AUTH_TIMEOUT', 'Target handshake timeout');
+        socket.end();
+      }
+    }, Math.max(2000, env.HEARTBEAT_TIMEOUT_MS));
+    if (typeof authTimer.unref === 'function') authTimer.unref();
 
     socket.on('data', (chunk) => {
       try {
@@ -60,6 +74,9 @@ class TcpIngestionServer {
         }
         for (const msg of messages) {
           targetProtocol.handleMessage(msg, socket, connectionState);
+          if (connectionState.authenticated) {
+            clearTimeout(authTimer);
+          }
         }
       } catch (err) {
         logger.error('Fatal NDJSON parser error, closing socket', {
@@ -72,6 +89,7 @@ class TcpIngestionServer {
     });
 
     socket.on('close', () => {
+      clearTimeout(authTimer);
       this.sockets.delete(socket);
       targetProtocol.detachSocket(socket);
       logger.info('TCP target socket closed', { remoteAddress: socket.remoteAddress });

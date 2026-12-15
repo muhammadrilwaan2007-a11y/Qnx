@@ -1,10 +1,15 @@
-import React from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { TopInstrumentBar } from '../components/navigation/TopInstrumentBar';
 import { FloatingDock } from '../components/navigation/FloatingDock';
-import { CommandPalette } from '../components/navigation/CommandPalette';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSystemStore } from '../stores/systemStore';
 import { AlertTriangle } from 'lucide-react';
+
+const CommandPalette = lazy(() =>
+  import('../components/navigation/CommandPalette').then((m) => ({
+    default: m.CommandPalette,
+  }))
+);
 
 export const InstrumentLayout: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -15,9 +20,24 @@ export const InstrumentLayout: React.FC<{ children: React.ReactNode }> = ({
     backendOnline,
     targetConnected,
     connectionError,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
     setMode: setSystemMode,
   } = useSystemStore();
   const setSettingsMode = useSettingsStore((s) => s.setMode);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(!useSystemStore.getState().commandPaletteOpen);
+      } else if (e.key === 'Escape' && useSystemStore.getState().commandPaletteOpen) {
+        setCommandPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setCommandPaletteOpen]);
 
   return (
     <div
@@ -68,7 +88,11 @@ export const InstrumentLayout: React.FC<{ children: React.ReactNode }> = ({
       <main className="relative z-10 flex-1 pb-20">{children}</main>
 
       <FloatingDock />
-      <CommandPalette />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
     </div>
   );
 };

@@ -122,17 +122,45 @@ static void handle_inbound_command(tv_transport_t *tr, const char *line) {
     }
 }
 
+static bool is_duplicate_incident_locked(const tv_transport_t *tr, const char *incident_id) {
+    if (!incident_id || !incident_id[0]) return false;
+
+    for (size_t i = 0; i < tr->inc_count; i++) {
+        size_t idx = (tr->inc_head + i) % TV_INCIDENT_QUEUE_CAP;
+        if (strcmp(tr->incident_queue[idx].incident_id, incident_id) == 0) {
+            return true;
+        }
+    }
+    for (size_t i = 0; i < TV_INCIDENT_DEDUP_CAP; i++) {
+        if (tr->recent_incident_ids[i][0] &&
+            strcmp(tr->recent_incident_ids[i], incident_id) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void record_sent_incident_id_locked(tv_transport_t *tr, const char *incident_id) {
+    if (!incident_id || !incident_id[0]) return;
+    snprintf(tr->recent_incident_ids[tr->recent_inc_pos],
+             sizeof(tr->recent_incident_ids[tr->recent_inc_pos]), "%s", incident_id);
+    tr->recent_inc_pos = (tr->recent_inc_pos + 1) % TV_INCIDENT_DEDUP_CAP;
+}
+
 static void *transport_worker_fn(void *arg) {
     tv_transport_t *tr = (tv_transport_t *)arg;
     char *tx_buf = (char *)malloc(TV_MAX_NDJSON_LINE);
     tv_event_t batch[32];
+    char rx_accum[4096];
+    size_t rx_len = 0;
     if (!tx_buf) return NULL;
 
     uint32_t backoff_ms = tr->reconnect_base_ms;
     uint64_t ticks = 0;
 
-    while (tr->running) {
+    while (atomic_load(&tr->running)) {
         if (tr->sock_fd < 0) {
+            rx_len = 0;
             tr->sock_fd = connect_host_tcp(tr->host, tr->port);
             if (tr->sock_fd < 0) {
                 struct timespec wait_ts = {
@@ -144,34 +172,35 @@ static void *transport_worker_fn(void *arg) {
                 continue;
             }
 
-            tr->connected = true;
+            atomic_store(&tr->connected, true);
             backoff_ms = tr->reconnect_base_ms;
+
+            size_t cap = 0;
+            tv_cb_get_stats(&tr->recorder->ring, NULL, &cap, NULL, NULL);
 
             int hn = tv_proto_format_hello(
                 tx_buf, TV_MAX_NDJSON_LINE,
                 tr->recorder->target_id, tr->recorder->session_id,
                 tr->tx_seq++, tr->auth_token,
                 &tr->recorder->clock_info,
-                tr->recorder->ring.capacity,
-                tr->task_manager->tasks, 5
+                cap,
+                tr->task_manager->tasks, TV_TASK_COUNT
             );
             if (hn <= 0 || send_all(tr->sock_fd, tx_buf, (size_t)hn) != 0) {
                 close(tr->sock_fd);
                 tr->sock_fd = -1;
-                tr->connected = false;
+                atomic_store(&tr->connected, false);
                 continue;
             }
         }
 
-        /* 1. Prioritize incident snapshot delivery */
-        while (tr->running && tr->connected) {
+        /* 1. Prioritize incident snapshot delivery (peek first, pop ONLY after send_all succeeds) */
+        while (atomic_load(&tr->running) && atomic_load(&tr->connected)) {
             tv_incident_snapshot_t snap;
             bool has_snap = false;
             pthread_mutex_lock(&tr->queue_lock);
             if (tr->inc_count > 0) {
                 snap = tr->incident_queue[tr->inc_head];
-                tr->inc_head = (tr->inc_head + 1) % TV_INCIDENT_QUEUE_CAP;
-                tr->inc_count--;
                 has_snap = true;
             }
             pthread_mutex_unlock(&tr->queue_lock);
@@ -182,76 +211,147 @@ static void *transport_worker_fn(void *arg) {
                 tr->recorder->target_id, tr->recorder->session_id,
                 tr->tx_seq++, &snap
             );
-            if (in > 0 && send_all(tr->sock_fd, tx_buf, (size_t)in) != 0) {
+            if (in <= 0) {
+                pthread_mutex_lock(&tr->queue_lock);
+                if (tr->inc_count > 0 &&
+                    strcmp(tr->incident_queue[tr->inc_head].incident_id, snap.incident_id) == 0) {
+                    tr->inc_head = (tr->inc_head + 1) % TV_INCIDENT_QUEUE_CAP;
+                    tr->inc_count--;
+                }
+                tr->dropped_incidents++;
+                pthread_mutex_unlock(&tr->queue_lock);
+                continue;
+            }
+
+            if (send_all(tr->sock_fd, tx_buf, (size_t)in) != 0) {
                 close(tr->sock_fd);
                 tr->sock_fd = -1;
-                tr->connected = false;
+                atomic_store(&tr->connected, false);
                 break;
             }
+
+            pthread_mutex_lock(&tr->queue_lock);
+            if (tr->inc_count > 0 &&
+                strcmp(tr->incident_queue[tr->inc_head].incident_id, snap.incident_id) == 0) {
+                tr->inc_head = (tr->inc_head + 1) % TV_INCIDENT_QUEUE_CAP;
+                tr->inc_count--;
+            }
+            record_sent_incident_id_locked(tr, snap.incident_id);
+            pthread_mutex_unlock(&tr->queue_lock);
         }
 
-        if (!tr->connected) continue;
+        if (!atomic_load(&tr->connected)) continue;
 
-        /* 2. Drain bounded batch of recorded events */
-        size_t drained = tv_cb_drain_batch(&tr->recorder->ring, batch, 32);
-        if (drained > 0) {
+        /* 2. Non-destructive event batch peek + generation-checked commit ONLY on send_all success */
+        uint64_t batch_start_idx = 0;
+        uint64_t batch_gen = 0;
+        uint64_t skipped_overwritten = 0;
+        size_t peeked = tv_cb_peek_tx_batch(
+            &tr->recorder->ring,
+            batch,
+            32,
+            &batch_start_idx,
+            &batch_gen,
+            &skipped_overwritten
+        );
+        if (peeked > 0) {
+            size_t send_count = peeked;
             int bn = tv_proto_format_event_batch(
                 tx_buf, TV_MAX_NDJSON_LINE,
                 tr->recorder->target_id, tr->recorder->session_id,
-                tr->tx_seq++, batch, drained
+                tr->tx_seq++, batch, send_count
             );
-            if (bn > 0 && send_all(tr->sock_fd, tx_buf, (size_t)bn) != 0) {
+            while (bn <= 0 && send_count > 1) {
+                send_count /= 2;
+                bn = tv_proto_format_event_batch(
+                    tx_buf, TV_MAX_NDJSON_LINE,
+                    tr->recorder->target_id, tr->recorder->session_id,
+                    tr->tx_seq++, batch, send_count
+                );
+            }
+
+            if (bn <= 0) {
+                tv_cb_commit_tx(&tr->recorder->ring, batch_start_idx, batch_gen, 1);
                 tr->dropped_batches++;
+            } else if (send_all(tr->sock_fd, tx_buf, (size_t)bn) != 0) {
                 close(tr->sock_fd);
                 tr->sock_fd = -1;
-                tr->connected = false;
+                atomic_store(&tr->connected, false);
                 continue;
+            } else {
+                tv_cb_commit_tx(&tr->recorder->ring, batch_start_idx, batch_gen, send_count);
             }
         }
 
-        /* 3. Periodic heartbeat every ~1s */
+        /* 3. Periodic heartbeat every ~1s using mutex-protected ring stats */
         if ((ticks % 20) == 0) {
+            size_t stored = 0;
+            size_t capacity = 0;
+            uint64_t overwritten = 0;
+            uint64_t tx_dropped = 0;
+            tv_cb_get_stats(&tr->recorder->ring, &stored, &capacity, &overwritten, &tx_dropped);
+
             int hbn = tv_proto_format_heartbeat(
                 tx_buf, TV_MAX_NDJSON_LINE,
                 tr->recorder->target_id, tr->recorder->session_id,
                 tr->tx_seq++,
                 tv_recorder_state_name(tv_recorder_get_state(tr->recorder)),
-                tr->recorder->ring.stored_count,
-                tr->recorder->ring.capacity,
-                tr->recorder->ring.overwritten_count + tr->dropped_batches
+                stored,
+                capacity,
+                tx_dropped + tr->dropped_batches
             );
             if (hbn > 0 && send_all(tr->sock_fd, tx_buf, (size_t)hbn) != 0) {
                 close(tr->sock_fd);
                 tr->sock_fd = -1;
-                tr->connected = false;
+                atomic_store(&tr->connected, false);
                 continue;
             }
         }
 
-        /* 4. Non-blocking poll for inbound commands from host backend */
+        /* 4. Non-blocking NDJSON line-framed poll for inbound commands from host backend */
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(tr->sock_fd, &rfds);
         struct timeval tv = { .tv_sec = 0, .tv_usec = 50000 };
         int sel = select(tr->sock_fd + 1, &rfds, NULL, NULL, &tv);
         if (sel > 0 && FD_ISSET(tr->sock_fd, &rfds)) {
-            char rx_buf[2048];
-            ssize_t r = recv(tr->sock_fd, rx_buf, sizeof(rx_buf) - 1, 0);
+            if (rx_len >= sizeof(rx_accum) - 1) {
+                rx_len = 0;
+            }
+            ssize_t r = recv(tr->sock_fd, rx_accum + rx_len, sizeof(rx_accum) - 1 - rx_len, 0);
             if (r <= 0) {
                 close(tr->sock_fd);
                 tr->sock_fd = -1;
-                tr->connected = false;
+                atomic_store(&tr->connected, false);
                 continue;
             }
-            rx_buf[r] = '\0';
-            if (strstr(rx_buf, "\"type\":\"command\"")) {
-                handle_inbound_command(tr, rx_buf);
+            rx_len += (size_t)r;
+            rx_accum[rx_len] = '\0';
+
+            char *line_start = rx_accum;
+            char *nl = NULL;
+            while ((nl = strchr(line_start, '\n')) != NULL) {
+                *nl = '\0';
+                if (strstr(line_start, "\"type\":\"command\"")) {
+                    handle_inbound_command(tr, line_start);
+                }
+                line_start = nl + 1;
             }
+            size_t rem = strlen(line_start);
+            if (rem > 0) {
+                memmove(rx_accum, line_start, rem);
+            }
+            rx_len = rem;
         }
 
         ticks++;
     }
 
+    if (tr->sock_fd >= 0) {
+        close(tr->sock_fd);
+        tr->sock_fd = -1;
+    }
+    atomic_store(&tr->connected, false);
     free(tx_buf);
     return NULL;
 }
@@ -274,41 +374,65 @@ int tv_transport_init(tv_transport_t *tr,
     tr->fault_injector = fi;
     tr->sock_fd = -1;
     tr->tx_seq = 1;
-    return pthread_mutex_init(&tr->queue_lock, NULL);
+    atomic_init(&tr->running, false);
+    atomic_init(&tr->connected, false);
+    tr->worker_started = false;
+    if (pthread_mutex_init(&tr->queue_lock, NULL) != 0) {
+        return -1;
+    }
+    tr->queue_lock_initialized = true;
+    return 0;
 }
 
 int tv_transport_start(tv_transport_t *tr) {
-    if (!tr || tr->running) return -1;
-    tr->running = true;
-    return pthread_create(&tr->worker_thread, NULL, transport_worker_fn, tr);
+    if (!tr || !tr->queue_lock_initialized || tr->worker_started) return -1;
+    atomic_store(&tr->running, true);
+    if (pthread_create(&tr->worker_thread, NULL, transport_worker_fn, tr) != 0) {
+        atomic_store(&tr->running, false);
+        return -1;
+    }
+    tr->worker_started = true;
+    return 0;
 }
 
 void tv_transport_stop(tv_transport_t *tr) {
-    if (!tr || !tr->running) return;
-    tr->running = false;
-    pthread_join(tr->worker_thread, NULL);
+    if (!tr) return;
+    atomic_store(&tr->running, false);
+    if (tr->worker_started) {
+        pthread_join(tr->worker_thread, NULL);
+        tr->worker_started = false;
+    }
     if (tr->sock_fd >= 0) {
         close(tr->sock_fd);
         tr->sock_fd = -1;
     }
-    tr->connected = false;
+    atomic_store(&tr->connected, false);
 }
 
 void tv_transport_destroy(tv_transport_t *tr) {
     if (!tr) return;
     tv_transport_stop(tr);
-    pthread_mutex_destroy(&tr->queue_lock);
+    if (tr->queue_lock_initialized) {
+        pthread_mutex_destroy(&tr->queue_lock);
+        tr->queue_lock_initialized = false;
+    }
 }
 
 bool tv_transport_enqueue_incident(tv_transport_t *tr, const tv_incident_snapshot_t *snap) {
-    if (!tr || !snap) return false;
+    if (!tr || !tr->queue_lock_initialized || !snap) return false;
     bool enqueued = false;
     pthread_mutex_lock(&tr->queue_lock);
+    if (is_duplicate_incident_locked(tr, snap->incident_id)) {
+        pthread_mutex_unlock(&tr->queue_lock);
+        return false;
+    }
     if (tr->inc_count < TV_INCIDENT_QUEUE_CAP) {
         tr->incident_queue[tr->inc_tail] = *snap;
         tr->inc_tail = (tr->inc_tail + 1) % TV_INCIDENT_QUEUE_CAP;
         tr->inc_count++;
         enqueued = true;
+    } else {
+        tr->dropped_incidents++;
     }
     pthread_mutex_unlock(&tr->queue_lock);
     return enqueued;

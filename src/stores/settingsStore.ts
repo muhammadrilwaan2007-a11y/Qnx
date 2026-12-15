@@ -18,8 +18,15 @@ interface SettingsState {
   resetDefaults: () => void;
 }
 
-const DEFAULT_API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-const DEFAULT_SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+const fallbackProdOrigin =
+  typeof window !== 'undefined' &&
+  window.location.hostname !== 'localhost' &&
+  window.location.hostname !== '127.0.0.1'
+    ? window.location.origin
+    : 'http://localhost:5000';
+
+const DEFAULT_API_URL = import.meta.env.VITE_API_URL || fallbackProdOrigin;
+const DEFAULT_SOCKET_URL = import.meta.env.VITE_SOCKET_URL || fallbackProdOrigin;
 const DEFAULT_MODE: SystemMode =
   import.meta.env.VITE_DEFAULT_MODE === 'live' ? 'live' : 'demo';
 

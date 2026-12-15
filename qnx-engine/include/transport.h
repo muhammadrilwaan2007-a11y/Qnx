@@ -5,6 +5,7 @@
 #include "task_manager.h"
 #include "fault_injector.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -13,6 +14,7 @@ extern "C" {
 #endif
 
 #define TV_INCIDENT_QUEUE_CAP 16
+#define TV_INCIDENT_DEDUP_CAP 32
 
 typedef struct {
     char host[128];
@@ -24,15 +26,22 @@ typedef struct {
     tv_fault_injector_t *fault_injector;
 
     int sock_fd;
-    volatile bool running;
-    volatile bool connected;
+    atomic_bool running;
+    atomic_bool connected;
+    bool worker_started;
+    bool queue_lock_initialized;
     uint64_t tx_seq;
     uint64_t dropped_batches;
+    uint64_t dropped_incidents;
 
     tv_incident_snapshot_t incident_queue[TV_INCIDENT_QUEUE_CAP];
     size_t inc_head;
     size_t inc_tail;
     size_t inc_count;
+
+    char recent_incident_ids[TV_INCIDENT_DEDUP_CAP][32];
+    size_t recent_inc_pos;
+
     pthread_mutex_t queue_lock;
     pthread_t worker_thread;
 } tv_transport_t;

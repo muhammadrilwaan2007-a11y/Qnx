@@ -74,13 +74,15 @@ static int create_thread_with_fallback(pthread_t *thread, void *(*fn)(void *), v
                                        tv_task_descriptor_t *desc) {
     pthread_attr_t attr;
     bool rt_req = false;
-    tv_tm_configure_thread_attr(&attr, desc->priority, &rt_req,
-                                desc->sched_note, sizeof(desc->sched_note));
+    bool attr_ok = (tv_tm_configure_thread_attr(&attr, desc->priority, &rt_req,
+                                                desc->sched_note, sizeof(desc->sched_note)) == 0);
 
-    int rc = pthread_create(thread, &attr, fn, arg);
-    pthread_attr_destroy(&attr);
+    int rc = attr_ok ? pthread_create(thread, &attr, fn, arg) : EINVAL;
+    if (attr_ok) {
+        pthread_attr_destroy(&attr);
+    }
 
-    if (rc == EPERM || rc == EINVAL) {
+    if (rc == EPERM || rc == EINVAL || !attr_ok) {
         desc->rt_sched_applied = false;
         snprintf(desc->sched_note, sizeof(desc->sched_note),
                  "EPERM/EINVAL for SCHED_FIFO P%d; fallback to default thread policy",
@@ -98,7 +100,7 @@ static void *sensor_task_fn(void *arg) {
     clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
 
     uint64_t job_seq = 1;
-    while (tm->running) {
+    while (atomic_load(&tm->running)) {
         char job_id[TV_MAX_ID_LEN];
         snprintf(job_id, sizeof(job_id), "J-SENS-%llu", (unsigned long long)job_seq++);
 
@@ -139,12 +141,12 @@ static void *control_task_fn(void *arg) {
     clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
 
     uint64_t job_seq = 1;
-    while (tm->running) {
+    while (atomic_load(&tm->running)) {
         char job_id[TV_MAX_ID_LEN];
         snprintf(job_id, sizeof(job_id), "J-CTRL-%llu", (unsigned long long)job_seq++);
 
         uint64_t rel_us = tv_elapsed_us(&tm->recorder->clock_info, NULL, NULL);
-        tm->last_control_heartbeat_us = rel_us;
+        atomic_store(&tm->last_control_heartbeat_us, rel_us);
 
         tv_dm_register_release(tm->deadline_monitor, "T-CTRL", job_id, rel_us,
                                tm->tasks[2].deadline_us, (uint8_t)tm->tasks[2].priority);
@@ -158,7 +160,6 @@ static void *control_task_fn(void *arg) {
                            0, false, tm->tasks[2].deadline_us,
                            rel_us + tm->tasks[2].deadline_us, true, "Control solver start");
 
-        /* Bounded calibration mutex access */
         tv_recorder_record(tm->recorder, TV_EVT_MUTEX_WAIT, "T-CTRL", job_id,
                            (uint8_t)tm->tasks[2].priority, "MTX-CALIB", NULL, NULL,
                            0, false, 0, 0, false, "Acquiring MTX-CALIB");
@@ -167,7 +168,8 @@ static void *control_task_fn(void *arg) {
                            (uint8_t)tm->tasks[2].priority, "MTX-CALIB", NULL, NULL,
                            0, false, 0, 0, false, "Acquired MTX-CALIB");
 
-        uint64_t work_us = 180 + tm->control_extra_delay_us;
+        uint32_t extra_delay = atomic_load(&tm->control_extra_delay_us);
+        uint64_t work_us = 180 + (uint64_t)extra_delay;
         tv_busy_work_us(&tm->recorder->clock_info, work_us);
 
         pthread_mutex_unlock(&tm->shared_calib_mutex);
@@ -175,13 +177,14 @@ static void *control_task_fn(void *arg) {
                            (uint8_t)tm->tasks[2].priority, "MTX-CALIB", NULL, NULL,
                            0, false, 0, 0, false, "Released MTX-CALIB");
 
+        uint32_t ipc_delay = atomic_load(&tm->ipc_reply_delay_us);
 #ifdef __QNXNTO__
         if (tm->ipc_coid != -1) {
             tv_ipc_msg_t req;
             tv_ipc_reply_t rep;
             memset(&req, 0, sizeof(req));
             req.seq = job_seq;
-            req.delay_us = tm->ipc_reply_delay_us;
+            req.delay_us = ipc_delay;
             snprintf(req.sender_id, sizeof(req.sender_id), "T-CTRL");
 
             uint64_t send_us = tv_elapsed_us(&tm->recorder->clock_info, NULL, NULL);
@@ -189,7 +192,7 @@ static void *control_task_fn(void *arg) {
                                (uint8_t)tm->tasks[2].priority, NULL, "CH-QNX-SYNC", NULL,
                                0, false, 0, 0, false, "MsgSend to T-IPC");
 
-            uint64_t timeout_ns = 1500000ULL; /* 1500 us */
+            uint64_t timeout_ns = 1500000ULL;
             TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
                          NULL, &timeout_ns, NULL);
             int rc = MsgSend(tm->ipc_coid, &req, sizeof(req), &rep, sizeof(rep));
@@ -217,7 +220,7 @@ static void *control_task_fn(void *arg) {
 
         tv_dm_report_complete(tm->deadline_monitor, tm->recorder, "T-CTRL", job_id,
                               done_us,
-                              tm->ipc_reply_delay_us > 0 ? "ipc_timeout" : "execution_delay",
+                              ipc_delay > 0 ? "ipc_timeout" : "execution_delay",
                               tm->on_incident, tm->incident_ctx);
 
         add_ns_to_timespec(&next_wakeup, tm->tasks[2].period_us * 1000ULL);
@@ -229,10 +232,10 @@ static void *control_task_fn(void *arg) {
 static void *ipc_worker_task_fn(void *arg) {
     tv_task_manager_t *tm = (tv_task_manager_t *)arg;
 #ifdef __QNXNTO__
-    while (tm->running && tm->ipc_chid != -1) {
+    while (atomic_load(&tm->running) && tm->ipc_chid != -1) {
         tv_ipc_msg_t msg;
         struct _msg_info info;
-        uint64_t timeout_ns = 100000000ULL; /* 100 ms receive poll */
+        uint64_t timeout_ns = 100000000ULL;
         TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &timeout_ns, NULL);
         int rcvid = MsgReceive(tm->ipc_chid, &msg, sizeof(msg), &info);
         if (rcvid > 0) {
@@ -248,7 +251,7 @@ static void *ipc_worker_task_fn(void *arg) {
     }
 #else
     struct timespec ts = { .tv_sec = 0, .tv_nsec = 50000000L };
-    while (tm->running) {
+    while (atomic_load(&tm->running)) {
         nanosleep(&ts, NULL);
     }
 #endif
@@ -261,7 +264,7 @@ static void *logger_task_fn(void *arg) {
     clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
 
     uint64_t job_seq = 1;
-    while (tm->running) {
+    while (atomic_load(&tm->running)) {
         char job_id[TV_MAX_ID_LEN];
         snprintf(job_id, sizeof(job_id), "J-LOG-%llu", (unsigned long long)job_seq++);
 
@@ -289,19 +292,19 @@ static void *watchdog_task_fn(void *arg) {
     struct timespec next_wakeup;
     clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
 
-    while (tm->running) {
+    while (atomic_load(&tm->running)) {
         uint64_t now_us = tv_elapsed_us(&tm->recorder->clock_info, NULL, NULL);
         tv_dm_check_unfinished(tm->deadline_monitor, tm->recorder, now_us,
                                tm->on_incident, tm->incident_ctx);
 
-        if (tm->last_control_heartbeat_us > 0 &&
-            now_us > tm->last_control_heartbeat_us + tm->watchdog_timeout_us) {
+        uint64_t hb_us = atomic_load(&tm->last_control_heartbeat_us);
+        if (hb_us > 0 && now_us > hb_us + tm->watchdog_timeout_us) {
             tv_recorder_record(tm->recorder, TV_EVT_WATCHDOG_TIMEOUT, "T-WDOG", NULL,
                                (uint8_t)tm->tasks[0].priority, NULL, NULL, NULL,
-                               now_us - tm->last_control_heartbeat_us, true,
+                               now_us - hb_us, true,
                                tm->watchdog_timeout_us, 0, false,
                                "Watchdog detected Control Loop progress timeout");
-            tm->last_control_heartbeat_us = now_us;
+            atomic_store(&tm->last_control_heartbeat_us, now_us);
         }
 
         add_ns_to_timespec(&next_wakeup, tm->tasks[0].period_us * 1000ULL);
@@ -317,6 +320,11 @@ int tv_tm_init(tv_task_manager_t *tm,
                void *incident_ctx) {
     if (!tm || !rec || !dm) return -1;
     memset(tm, 0, sizeof(*tm));
+
+    atomic_init(&tm->running, false);
+    atomic_init(&tm->last_control_heartbeat_us, 0);
+    atomic_init(&tm->ipc_reply_delay_us, 0);
+    atomic_init(&tm->control_extra_delay_us, 0);
 
     tm->recorder = rec;
     tm->deadline_monitor = dm;
@@ -357,14 +365,20 @@ int tv_tm_init(tv_task_manager_t *tm,
     tm->tasks[4].deadline_us = 1500ULL;
 
     pthread_mutexattr_t mattr;
-    pthread_mutexattr_init(&mattr);
+    bool attr_ok = (pthread_mutexattr_init(&mattr) == 0);
 #ifdef PTHREAD_PRIO_INHERIT
-    if (pthread_mutexattr_setprotocol(&mattr, PTHREAD_PRIO_INHERIT) == 0) {
+    if (attr_ok && pthread_mutexattr_setprotocol(&mattr, PTHREAD_PRIO_INHERIT) == 0) {
         tm->calib_mutex_prio_inherit = true;
     }
 #endif
-    pthread_mutex_init(&tm->shared_calib_mutex, &mattr);
-    pthread_mutexattr_destroy(&mattr);
+    int mrc = pthread_mutex_init(&tm->shared_calib_mutex, attr_ok ? &mattr : NULL);
+    if (attr_ok) {
+        pthread_mutexattr_destroy(&mattr);
+    }
+    if (mrc != 0) {
+        return -1;
+    }
+    tm->calib_mutex_initialized = true;
 
 #ifdef __QNXNTO__
     tm->ipc_chid = ChannelCreate(0);
@@ -377,35 +391,59 @@ int tv_tm_init(tv_task_manager_t *tm,
 }
 
 int tv_tm_start(tv_task_manager_t *tm) {
-    if (!tm || tm->running) return -1;
-    tm->running = true;
+    if (!tm || atomic_load(&tm->running)) return -1;
 
-    if (create_thread_with_fallback(&tm->ipc_thread, ipc_worker_task_fn, tm, &tm->tasks[3]) != 0) return -1;
-    if (create_thread_with_fallback(&tm->sensor_thread, sensor_task_fn, tm, &tm->tasks[1]) != 0) return -1;
-    if (create_thread_with_fallback(&tm->control_thread, control_task_fn, tm, &tm->tasks[2]) != 0) return -1;
-    if (create_thread_with_fallback(&tm->logger_thread, logger_task_fn, tm, &tm->tasks[4]) != 0) return -1;
-    if (create_thread_with_fallback(&tm->watchdog_thread, watchdog_task_fn, tm, &tm->tasks[0]) != 0) return -1;
+    static void *(*const fns[TV_TASK_COUNT])(void *) = {
+        watchdog_task_fn,
+        sensor_task_fn,
+        control_task_fn,
+        ipc_worker_task_fn,
+        logger_task_fn
+    };
+    static const int start_order[TV_TASK_COUNT] = { 3, 1, 2, 4, 0 };
+
+    atomic_store(&tm->running, true);
+
+    for (int k = 0; k < TV_TASK_COUNT; k++) {
+        int idx = start_order[k];
+        if (create_thread_with_fallback(&tm->threads[idx], fns[idx], tm, &tm->tasks[idx]) != 0) {
+            /* Partial startup failure: stop and join ONLY threads that actually started */
+            tv_tm_stop(tm);
+            return -1;
+        }
+        tm->thread_started[idx] = true;
+    }
 
     return 0;
 }
 
 void tv_tm_stop(tv_task_manager_t *tm) {
-    if (!tm || !tm->running) return;
-    tm->running = false;
+    if (!tm) return;
+    atomic_store(&tm->running, false);
 
-    pthread_join(tm->watchdog_thread, NULL);
-    pthread_join(tm->control_thread, NULL);
-    pthread_join(tm->sensor_thread, NULL);
-    pthread_join(tm->logger_thread, NULL);
-    pthread_join(tm->ipc_thread, NULL);
+    for (int i = 0; i < TV_TASK_COUNT; i++) {
+        if (tm->thread_started[i]) {
+            pthread_join(tm->threads[i], NULL);
+            tm->thread_started[i] = false;
+        }
+    }
 }
 
 void tv_tm_destroy(tv_task_manager_t *tm) {
     if (!tm) return;
     tv_tm_stop(tm);
 #ifdef __QNXNTO__
-    if (tm->ipc_coid != -1) ConnectDetach(tm->ipc_coid);
-    if (tm->ipc_chid != -1) ChannelDestroy(tm->ipc_chid);
+    if (tm->ipc_coid != -1) {
+        ConnectDetach(tm->ipc_coid);
+        tm->ipc_coid = -1;
+    }
+    if (tm->ipc_chid != -1) {
+        ChannelDestroy(tm->ipc_chid);
+        tm->ipc_chid = -1;
+    }
 #endif
-    pthread_mutex_destroy(&tm->shared_calib_mutex);
+    if (tm->calib_mutex_initialized) {
+        pthread_mutex_destroy(&tm->shared_calib_mutex);
+        tm->calib_mutex_initialized = false;
+    }
 }

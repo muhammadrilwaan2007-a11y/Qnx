@@ -6,6 +6,8 @@ import {
   TelemetrySchema,
 } from '../types/schemas';
 import { isLiveQnxSource } from '../types';
+import { LIVE_EMPTY_TELEMETRY, useTelemetryStore } from '../stores/telemetryStore';
+import { useSystemStore } from '../stores/systemStore';
 
 describe('Backend & Native QNX Schema Compatibility', () => {
   it('accepts nullable cpuUsage/memoryUsage in Live QNX telemetry without fabricated values', () => {
@@ -91,5 +93,22 @@ describe('Backend & Native QNX Schema Compatibility', () => {
     expect(isLiveQnxSource('simulation')).toBe(false);
     expect(inc.actualCompletionUs).toBeNull();
     expect(inc.notes).toBe('');
+  });
+
+  it('keeps live telemetry unmeasured fields null and clears targetConnected on mode switch', () => {
+    useTelemetryStore.getState().resetTelemetry(true);
+    const liveCurrent = useTelemetryStore.getState().current;
+    expect(liveCurrent.cpuUsage).toBeNull();
+    expect(liveCurrent.memoryUsage).toBeNull();
+    expect(LIVE_EMPTY_TELEMETRY.cpuAvailable).toBe(false);
+
+    useSystemStore.getState().setSystemStatus({
+      backendOnline: true,
+      targetConnected: true,
+      connected: true,
+    });
+    useSystemStore.getState().setMode('live');
+    expect(useSystemStore.getState().targetConnected).toBe(false);
+    expect(useSystemStore.getState().connected).toBe(false);
   });
 });

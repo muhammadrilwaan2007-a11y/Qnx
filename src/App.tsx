@@ -3,10 +3,15 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { InstrumentLayout } from './layouts/InstrumentLayout';
-import { OpeningSequence } from './components/branding/OpeningSequence';
 import { TimeVaultLogo } from './components/branding/TimeVaultLogo';
 import { useSimulationLoop } from './hooks/useSimulationLoop';
 import { useSettingsStore } from './stores/settingsStore';
+
+const OpeningSequence = lazy(() =>
+  import('./components/branding/OpeningSequence').then((m) => ({
+    default: m.OpeningSequence,
+  }))
+);
 
 const Observatory = lazy(() =>
   import('./pages/Observatory').then((m) => ({ default: m.Observatory }))
@@ -68,7 +73,11 @@ const AppShell: React.FC = () => {
 
   return (
     <>
-      {showIntro && <OpeningSequence onComplete={handleIntroComplete} />}
+      {showIntro && (
+        <Suspense fallback={null}>
+          <OpeningSequence onComplete={handleIntroComplete} />
+        </Suspense>
+      )}
       <InstrumentLayout>
         <Suspense fallback={<RouteFallback />}>
           <Routes>

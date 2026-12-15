@@ -2,8 +2,20 @@ import axios from 'axios';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSystemStore } from '../stores/systemStore';
 
+function resolveDefaultApiUrl(): string {
+  if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
+  if (
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+  ) {
+    return window.location.origin;
+  }
+  return 'http://localhost:5000';
+}
+
 export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000',
+  baseURL: resolveDefaultApiUrl(),
   timeout: 6000,
   headers: {
     'Content-Type': 'application/json',

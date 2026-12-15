@@ -6,14 +6,15 @@ import { eventRepository } from '../repositories/eventRepository.js';
 import { nextTraceId } from '../utils/identifiers.js';
 
 export function listIncidents(req, res) {
-  const { source, faultType, severity, status, limit, offset } = req.query;
+  const { source, faultType, severity, status, limit, offset } =
+    req.validatedQuery || req.query;
   const incidents = incidentService.listIncidents({
     source,
     faultType,
     severity,
     status,
     limit: limit ? Math.min(200, Number(limit)) : 100,
-    offset: offset ? Number(offset) : 0,
+    offset: offset ? Math.max(0, Number(offset)) : 0,
   });
   res.json({
     success: true,

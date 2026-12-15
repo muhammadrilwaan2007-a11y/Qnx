@@ -13,6 +13,7 @@ import { useExecutionStore } from '../stores/executionStore';
 import { useIncidentStore } from '../stores/incidentStore';
 import { useNotificationStore } from '../stores/notificationStore';
 import { usePlaybackStore } from '../stores/playbackStore';
+import { incidentService } from './incidentService';
 import { z } from 'zod';
 
 class TimeVaultSocketClient {
@@ -35,9 +36,21 @@ class TimeVaultSocketClient {
     this.socket = io(url, {
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 8,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1500,
+      reconnectionDelayMax: 5000,
       timeout: 5000,
+    });
+
+    this.socket.io.on('reconnect', () => {
+      incidentService
+        .listIncidents()
+        .then((list) => {
+          useIncidentStore.getState().setIncidents(list);
+        })
+        .catch(() => {
+          // Best-effort resync on socket reconnect
+        });
     });
 
     this.socket.on('connect', () => {

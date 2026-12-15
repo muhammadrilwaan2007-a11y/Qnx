@@ -53,7 +53,10 @@ int tv_recorder_init(tv_recorder_t *rec, const char *target_id, const char *sess
     rec->state = TV_REC_RECORDING;
     rec->seq_counter = 1;
     rec->incident_counter = 1;
-    pthread_mutex_init(&rec->state_lock, NULL);
+    if (pthread_mutex_init(&rec->state_lock, NULL) != 0) {
+        tv_cb_destroy(&rec->ring);
+        return -1;
+    }
 
     return 0;
 }
@@ -166,8 +169,9 @@ int tv_recorder_freeze_snapshot(tv_recorder_t *rec,
     snapshot->actual_completion_us = actual_completion_us;
     snapshot->has_overrun = has_overrun;
     snapshot->overrun_us = overrun_us;
-    snapshot->buffer_capacity = rec->ring.capacity;
     snapshot->clock_frequency_hz = rec->clock_info.cycles_per_sec;
+
+    tv_cb_get_stats(&rec->ring, NULL, &snapshot->buffer_capacity, NULL, NULL);
 
     snapshot->event_count = tv_cb_snapshot(
         &rec->ring,

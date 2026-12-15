@@ -65,15 +65,17 @@ $(BUILD_DIR)/%.o: src/%.c
 $(TARGET): $(OBJS)
 	$(CC) $(OBJS) $(LDFLAGS) -o $@
 
-test: dirs $(CORE_TEST_OBJS)
-	$(CC) $(CFLAGS) tests/test_circular_buffer.c $(BUILD_DIR)/circular_buffer.o $(LDFLAGS) -o $(BIN_DIR)/test_circular_buffer
+test: dirs $(OBJS)
+	$(CC) $(CFLAGS) tests/test_circular_buffer.c $(BUILD_DIR)/circular_buffer.o $(BUILD_DIR)/timing.o $(BUILD_DIR)/recorder.o $(LDFLAGS) -o $(BIN_DIR)/test_circular_buffer
 	$(CC) $(CFLAGS) tests/test_timing.c $(BUILD_DIR)/timing.o $(LDFLAGS) -o $(BIN_DIR)/test_timing
 	$(CC) $(CFLAGS) tests/test_deadline_monitor.c $(CORE_TEST_OBJS) $(LDFLAGS) -o $(BIN_DIR)/test_deadline_monitor
 	$(CC) $(CFLAGS) tests/test_protocol.c $(CORE_TEST_OBJS) $(LDFLAGS) -o $(BIN_DIR)/test_protocol
+	$(CC) $(CFLAGS) tests/test_lifecycle.c $(BUILD_DIR)/circular_buffer.o $(BUILD_DIR)/timing.o $(BUILD_DIR)/recorder.o $(BUILD_DIR)/deadline_monitor.o $(BUILD_DIR)/task_manager.o $(BUILD_DIR)/fault_injector.o $(BUILD_DIR)/transport.o $(BUILD_DIR)/protocol.o $(LDFLAGS) -o $(BIN_DIR)/test_lifecycle
 	./$(BIN_DIR)/test_circular_buffer
 	./$(BIN_DIR)/test_timing
 	./$(BIN_DIR)/test_deadline_monitor
 	./$(BIN_DIR)/test_protocol
+	./$(BIN_DIR)/test_lifecycle
 
 clean:
 	rm -rf $(BUILD_DIR) $(BIN_DIR)

@@ -129,6 +129,85 @@ describe('NDJSON Protocol Parser & Target Auth', () => {
       );
       expect(res.ok).toBe(true);
       expect(state.authenticated).toBe(true);
+      expect(handler.activeSocket).toBe(fakeSocket);
+    });
+
+    it('prevents unauthenticated or second valid socket from hijacking activeSocket', () => {
+      const stateA = { authenticated: false, rejected: false };
+      const resA = handler.handleMessage(
+        {
+          protocolVersion: '1.0',
+          type: 'hello',
+          targetId: 'QNX-A',
+          sessionId: 'SA',
+          sequenceNumber: 1,
+          payload: { token: env.QNX_TARGET_TOKEN },
+        },
+        fakeSocket,
+        stateA
+      );
+      expect(resA.ok).toBe(true);
+      expect(handler.activeSocket).toBe(fakeSocket);
+
+      const secondWrites = [];
+      const socketB = {
+        destroyed: false,
+        write: (d) => secondWrites.push(d),
+        end: () => {
+          socketB.destroyed = true;
+        },
+      };
+      handler.attachSocket(socketB);
+      expect(handler.activeSocket).toBe(fakeSocket);
+      expect(handler.authenticatedTargetId).toBe('QNX-A');
+
+      const stateB = { authenticated: false, rejected: false };
+      const resBad = handler.handleMessage(
+        {
+          protocolVersion: '1.0',
+          type: 'hello',
+          targetId: 'QNX-ROGUE',
+          sessionId: 'SB',
+          sequenceNumber: 1,
+          payload: { token: 'invalid-secret' },
+        },
+        socketB,
+        stateB
+      );
+      expect(resBad.ok).toBe(false);
+      expect(resBad.code).toBe('UNAUTHORIZED_TARGET');
+      expect(handler.activeSocket).toBe(fakeSocket);
+      expect(handler.authenticatedTargetId).toBe('QNX-A');
+
+      // Disconnecting socketB must not affect socketA
+      handler.detachSocket(socketB);
+      expect(handler.activeSocket).toBe(fakeSocket);
+
+      // Concurrent valid second connection is also rejected cleanly while socketA is open
+      const socketC = {
+        destroyed: false,
+        write: (d) => secondWrites.push(d),
+        end: () => {
+          socketC.destroyed = true;
+        },
+      };
+      const stateC = { authenticated: false, rejected: false };
+      const resDup = handler.handleMessage(
+        {
+          protocolVersion: '1.0',
+          type: 'hello',
+          targetId: 'QNX-C',
+          sessionId: 'SC',
+          sequenceNumber: 1,
+          payload: { token: env.QNX_TARGET_TOKEN },
+        },
+        socketC,
+        stateC
+      );
+      expect(resDup.ok).toBe(false);
+      expect(resDup.code).toBe('TARGET_ALREADY_CONNECTED');
+      expect(handler.activeSocket).toBe(fakeSocket);
+      expect(handler.authenticatedTargetId).toBe('QNX-A');
     });
   });
 });

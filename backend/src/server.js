@@ -99,6 +99,16 @@ export async function startServer({
   incidentService.syncCountersFromDb();
   wireSubsystemCallbacks();
 
+  if (
+    env.NODE_ENV !== 'test' &&
+    (env.QNX_TARGET_TOKEN === 'replace_with_local_secret' ||
+      env.CONTROL_API_TOKEN === 'replace_with_control_secret')
+  ) {
+    logger.warn(
+      'Default placeholder security tokens detected; set strong QNX_TARGET_TOKEN and CONTROL_API_TOKEN before non-local deployment.'
+    );
+  }
+
   simulationService.initializeSeedData();
 
   const app = createApp();

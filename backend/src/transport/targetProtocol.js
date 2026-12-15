@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import env from '../config/env.js';
 import {
+  CommandAckPayloadSchema,
   HelloPayloadSchema,
   HeartbeatPayloadSchema,
   ProtocolEnvelopeSchema,
+  RecorderStatusPayloadSchema,
+  TargetTelemetryPayloadSchema,
 } from '../schemas/protocolSchema.js';
 import { IncidentSnapshotInputSchema } from '../schemas/incidentSchema.js';
 import { targetService } from '../services/targetService.js';
@@ -40,10 +43,8 @@ export class TargetProtocolHandler {
     this.onTargetError = onTargetError;
   }
 
-  attachSocket(socket) {
-    this.activeSocket = socket;
-    this.authenticatedTargetId = null;
-    this.authenticatedSessionId = null;
+  attachSocket(_socket) {
+    // Active socket binding is strictly deferred until hello authentication succeeds.
   }
 
   detachSocket(socket) {
@@ -102,6 +103,10 @@ export class TargetProtocolHandler {
   }
 
   handleMessage(rawObj, socket, connectionState) {
+    if (connectionState?.rejected) {
+      return { ok: false, code: 'CONNECTION_REJECTED' };
+    }
+
     const parsedEnv = ProtocolEnvelopeSchema.safeParse(rawObj);
     if (!parsedEnv.success) {
       this._sendError(socket, 'INVALID_ENVELOPE', 'Protocol envelope validation failed');
@@ -111,6 +116,11 @@ export class TargetProtocolHandler {
     const msg = parsedEnv.data;
 
     if (msg.type === 'hello') {
+      if (connectionState.authenticated) {
+        this._sendError(socket, 'ALREADY_AUTHENTICATED', 'Socket is already authenticated');
+        return { ok: false, code: 'ALREADY_AUTHENTICATED' };
+      }
+
       const helloParsed = HelloPayloadSchema.safeParse(msg.payload);
       if (!helloParsed.success) {
         this._sendError(socket, 'INVALID_HELLO', 'Invalid hello payload');
@@ -122,13 +132,33 @@ export class TargetProtocolHandler {
           targetId: msg.targetId,
         });
         this._sendError(socket, 'UNAUTHORIZED_TARGET', 'Target authentication failed');
-        if (socket && typeof socket.destroy === 'function') {
+        connectionState.rejected = true;
+        if (socket && typeof socket.end === 'function') {
           socket.end();
         }
         return { ok: false, code: 'UNAUTHORIZED_TARGET' };
       }
 
+      if (this.activeSocket && this.activeSocket !== socket && !this.activeSocket.destroyed) {
+        logger.warn('Rejected concurrent QNX target connection: active target already connected', {
+          activeTargetId: this.authenticatedTargetId,
+          incomingTargetId: msg.targetId,
+        });
+        this._sendError(
+          socket,
+          'TARGET_ALREADY_CONNECTED',
+          `Target ${this.authenticatedTargetId} is already connected. Disconnect existing target before reconnecting.`
+        );
+        connectionState.rejected = true;
+        if (socket && typeof socket.end === 'function') {
+          socket.end();
+        }
+        return { ok: false, code: 'TARGET_ALREADY_CONNECTED' };
+      }
+
       connectionState.authenticated = true;
+      connectionState.targetId = msg.targetId;
+      connectionState.sessionId = msg.sessionId;
       this.activeSocket = socket;
       this.authenticatedTargetId = msg.targetId;
       this.authenticatedSessionId = msg.sessionId;
@@ -172,8 +202,12 @@ export class TargetProtocolHandler {
     }
 
     if (msg.type === 'event_batch') {
-      const events = Array.isArray(msg.payload.events) ? msg.payload.events : [];
-      const res = ingestionService.ingestBatch(events, {
+      const rawEvents = Array.isArray(msg.payload.events) ? msg.payload.events : [];
+      if (rawEvents.length > 512) {
+        this._sendError(socket, 'BATCH_TOO_LARGE', 'Event batch exceeds maximum 512 events per frame');
+        return { ok: false, code: 'BATCH_TOO_LARGE' };
+      }
+      const res = ingestionService.ingestBatch(rawEvents, {
         source: 'qnx',
         sessionId: msg.sessionId,
         targetId: msg.targetId,
@@ -184,7 +218,12 @@ export class TargetProtocolHandler {
     }
 
     if (msg.type === 'telemetry') {
-      telemetryService.updateFromTargetTelemetry(msg.payload);
+      const telParsed = TargetTelemetryPayloadSchema.safeParse(msg.payload);
+      if (!telParsed.success) {
+        this._sendError(socket, 'INVALID_TELEMETRY', 'Telemetry payload validation failed');
+        return { ok: false, code: 'INVALID_TELEMETRY' };
+      }
+      telemetryService.updateFromTargetTelemetry(telParsed.data);
       targetService.recordQnxHeartbeat();
       telemetryService.recordAndMaybeBroadcast(env.TELEMETRY_INTERVAL_MS);
       return { ok: true, type: 'telemetry' };
@@ -207,25 +246,33 @@ export class TargetProtocolHandler {
     }
 
     if (msg.type === 'recorder_status') {
-      if (msg.payload.recordingState) {
-        targetService.setQnxRecordingState(msg.payload.recordingState);
-        if (this.onRecorderStatus) {
-          this.onRecorderStatus(targetService.getSystemStatus());
-        }
+      const recParsed = RecorderStatusPayloadSchema.safeParse(msg.payload);
+      if (!recParsed.success) {
+        this._sendError(socket, 'INVALID_RECORDER_STATUS', 'Recorder status payload validation failed');
+        return { ok: false, code: 'INVALID_RECORDER_STATUS' };
+      }
+      targetService.setQnxRecordingState(recParsed.data.recordingState);
+      if (this.onRecorderStatus) {
+        this.onRecorderStatus(targetService.getSystemStatus());
       }
       return { ok: true, type: 'recorder_status' };
     }
 
     if (msg.type === 'command_ack') {
-      const cmdId = msg.payload.commandId;
-      const pending = this.pendingCommands.get(cmdId);
+      const ackParsed = CommandAckPayloadSchema.safeParse(msg.payload);
+      if (!ackParsed.success) {
+        this._sendError(socket, 'INVALID_COMMAND_ACK', 'Command ack payload validation failed');
+        return { ok: false, code: 'INVALID_COMMAND_ACK' };
+      }
+      const ack = ackParsed.data;
+      const pending = this.pendingCommands.get(ack.commandId);
       if (pending) {
         clearTimeout(pending.timer);
-        this.pendingCommands.delete(cmdId);
-        pending.resolve(msg.payload);
+        this.pendingCommands.delete(ack.commandId);
+        pending.resolve(ack);
       }
       if (this.onCommandAck) {
-        this.onCommandAck(msg.payload);
+        this.onCommandAck(ack);
       }
       return { ok: true, type: 'command_ack' };
     }

@@ -40,3 +40,20 @@ export const HeartbeatPayloadSchema = z.object({
   droppedEvents: z.coerce.number().int().nonnegative().optional(),
   uptimeUs: z.coerce.number().nonnegative().optional(),
 });
+
+export const TargetTelemetryPayloadSchema = z.object({
+  cpuUsage: z.number().min(0).max(100).nullable().optional(),
+  memoryUsage: z.number().min(0).max(100).nullable().optional(),
+  droppedEvents: z.coerce.number().int().nonnegative().optional(),
+});
+
+export const RecorderStatusPayloadSchema = z.object({
+  recordingState: z.enum(['recording', 'paused', 'stopped', 'frozen']),
+});
+
+export const CommandAckPayloadSchema = z.object({
+  commandId: z.string().min(1),
+  accepted: z.boolean().default(true),
+  recordingState: z.enum(['recording', 'paused', 'stopped', 'frozen']).optional(),
+  message: z.string().optional(),
+});

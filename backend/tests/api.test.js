@@ -125,4 +125,82 @@ describe('TimeVault RT REST API', () => {
     expect(telRes.body.data.cpuUsage).toBeNull();
     expect(telRes.body.data.cpuAvailable).toBe(false);
   });
+
+  it('validates route :id and query parameters cleanly and never leaks secrets', async () => {
+    const badId = await request(app).get('/api/incidents/bad$id!space');
+    expect(badId.status).toBe(400);
+    expect(badId.body.error.code).toBe('VALIDATION_ERROR');
+
+    const badLimit = await request(app).get('/api/incidents?limit=notanumber');
+    expect(badLimit.status).toBe(400);
+    expect(badLimit.body.error.code).toBe('VALIDATION_ERROR');
+
+    const health = await request(app).get('/api/health').expect(200);
+    const status = await request(app).get('/api/system/status').expect(200);
+    const serialized = JSON.stringify({ health: health.body, status: status.body });
+    expect(serialized).not.toContain('replace_with_local_secret');
+    expect(serialized).not.toContain('replace_with_control_secret');
+  });
+
+  it('persists incidents across SQLite database close and reopen', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-db-persist-'));
+    const tmpDb = path.join(tmpDir, 'persist.db');
+
+    try {
+      initDatabase(tmpDb);
+      incidentService.syncCountersFromDb();
+
+      const created = incidentService.createIncident({
+        sessionId: 'SES-PERSIST-1',
+        targetId: 'QNX-PERSIST-1',
+        faultType: 'execution_delay',
+        affectedTaskId: 'T-CTRL',
+        affectedJobId: 'J-PERSIST-1',
+        expectedDeadlineUs: 600,
+        actualCompletionUs: 820,
+        overrunUs: 220,
+        source: 'simulation',
+        events: [
+          {
+            id: 'EP-1',
+            sequenceNumber: 1,
+            taskId: 'T-CTRL',
+            timestampUs: 1000,
+            type: 'TASK_START',
+            priority: 50,
+            deadlineUs: 600,
+          },
+          {
+            id: 'EP-2',
+            sequenceNumber: 2,
+            taskId: 'T-CTRL',
+            timestampUs: 1820,
+            type: 'DEADLINE_VIOLATION',
+            priority: 50,
+            deadlineUs: 600,
+            durationUs: 820,
+          },
+        ],
+      });
+      expect(created.created).toBe(true);
+      const savedId = created.incident.id;
+
+      closeDatabase();
+      initDatabase(tmpDb);
+
+      const reloaded = incidentService.getIncident(savedId);
+      expect(reloaded).not.toBeNull();
+      expect(reloaded.id).toBe(savedId);
+      expect(reloaded.overrunUs).toBe(220);
+      expect(reloaded.events.length).toBe(2);
+    } finally {
+      closeDatabase();
+      initDatabase(':memory:');
+      incidentService.syncCountersFromDb();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

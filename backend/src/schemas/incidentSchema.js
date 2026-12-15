@@ -83,3 +83,21 @@ export const ReferenceTraceCreateSchema = z.object({
   configuration: z.record(z.any()).optional().default({}),
   source: z.enum(['qnx', 'simulation', 'imported']).optional(),
 });
+
+export const IncidentIdParamSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9_.:-]+$/, 'Invalid incident identifier format'),
+});
+
+export const IncidentListQuerySchema = z.object({
+  source: z.enum(['qnx', 'simulation', 'imported']).optional(),
+  faultType: FaultCategorySchema.optional(),
+  severity: SeveritySchema.optional(),
+  status: InvestigationStatusSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+});
