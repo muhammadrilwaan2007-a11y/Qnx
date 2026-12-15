@@ -1,0 +1,142 @@
+@import './tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: var(--tv-bg-main);
+    color: var(--tv-text-primary);
+    font-family: var(--tv-font-sans);
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--tv-font-display);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--tv-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--tv-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Subtle engineering grid */
+.tv-engineering-grid {
+  background-image:
+    linear-gradient(to right, rgba(41, 44, 46, 0.24) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(41, 44, 46, 0.24) 1px, transparent 1px),
+    linear-gradient(to right, rgba(41, 44, 46, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(41, 44, 46, 0.08) 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+/* Subtle radial illumination behind Time Core */
+.tv-core-radial {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(240, 237, 229, 0.045) 0%,
+    rgba(245, 104, 53, 0.02) 28%,
+    rgba(11, 12, 14, 0) 64%
+  );
+}
+
+/* Lightweight SVG procedural grain overlay */
+.tv-grain-overlay {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+  pointer-events: none;
+}
+
+.tv-label {
+  font-family: var(--tv-font-mono);
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tv-text-secondary);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0B0C0E;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #292C2E;
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #626560;
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* Print stylesheet for Evidence Reports */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0b0c0e !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-report {
+    background: #ffffff !important;
+    color: #0b0c0e !important;
+    border-color: #d4d4d8 !important;
+    box-shadow: none !important;
+  }
+
+  .print-report * {
+    color: #0b0c0e !important;
+    border-color: #d4d4d8 !important;
+    background: transparent !important;
+  }
+}

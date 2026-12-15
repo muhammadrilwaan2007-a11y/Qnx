@@ -1,0 +1,17 @@
+export const SOCKET_EVENTS = {
+  SYSTEM_STATUS: 'system:status',
+  TELEMETRY_UPDATE: 'telemetry:update',
+  TASK_UPDATE: 'task:update',
+  EVENT_RECORDED: 'event:recorded',
+  EVENTS_BATCH: 'events:batch',
+  INCIDENT_DETECTED: 'incident:detected',
+  INCIDENT_UPDATED: 'incident:updated',
+  RECORDER_STATUS: 'recorder:status',
+  TARGET_CONNECTED: 'target:connected',
+  TARGET_DISCONNECTED: 'target:disconnected',
+  FAULT_STARTED: 'fault:started',
+  FAULT_COMPLETED: 'fault:completed',
+  COMMAND_ACK: 'command:ack',
+  ANALYSIS_COMPLETED: 'analysis:completed',
+  ERROR_NOTIFICATION: 'error:notification',
+};

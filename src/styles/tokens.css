@@ -1,0 +1,25 @@
+:root {
+  --tv-bg-main: #0B0C0E;
+  --tv-bg-secondary: #101214;
+  --tv-bg-elevated: #17191C;
+
+  --tv-text-primary: #F0EDE5;
+  --tv-text-secondary: #92948F;
+  --tv-text-muted: #626560;
+
+  --tv-accent: #F56835;
+  --tv-healthy: #B6C8A7;
+  --tv-warning: #D9A441;
+  --tv-critical: #FF493D;
+  --tv-silver: #888B90;
+  --tv-border: #292C2E;
+
+  --tv-font-display: 'Space Grotesk', system-ui, sans-serif;
+  --tv-font-sans: 'Inter', system-ui, sans-serif;
+  --tv-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  --tv-radius-sharp: 2px;
+  --tv-radius-subtle: 4px;
+  --tv-transition-fast: 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --tv-transition-cinematic: 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}

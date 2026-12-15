@@ -1,0 +1,197 @@
+#define _POSIX_C_SOURCE 200809L
+#include "protocol.h"
+#include <stdio.h>
+#include <string.h>
+
+static void append_json_escaped(char *dst, size_t dst_len, size_t *pos, const char *src) {
+    if (!src) return;
+    for (size_t i = 0; src[i] != '\0' && *pos + 6 < dst_len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            dst[(*pos)++] = '\\';
+            dst[(*pos)++] = (char)c;
+        } else if (c >= 0x20) {
+            dst[(*pos)++] = (char)c;
+        }
+    }
+    dst[*pos] = '\0';
+}
+
+static int append_fmt(char *buf, size_t len, size_t *pos, const char *fmt, ...) {
+    if (*pos >= len) return -1;
+    va_list args;
+    va_start(args, fmt);
+    int written = vsnprintf(buf + *pos, len - *pos, fmt, args);
+    va_end(args);
+    if (written < 0 || (size_t)written >= len - *pos) return -1;
+    *pos += (size_t)written;
+    return 0;
+}
+
+#include <stdarg.h>
+
+static int append_event_json(char *buf, size_t len, size_t *pos, const tv_event_t *ev) {
+    if (append_fmt(buf, len, pos,
+                   "{\"id\":\"QNX-%llu\",\"sequenceNumber\":%llu,\"sessionId\":\"",
+                   (unsigned long long)ev->sequence_number,
+                   (unsigned long long)ev->sequence_number) != 0) return -1;
+    append_json_escaped(buf, len, pos, ev->session_id);
+
+    if (append_fmt(buf, len, pos, "\",\"taskId\":\"") != 0) return -1;
+    append_json_escaped(buf, len, pos, ev->task_id);
+
+    if (ev->job_id[0]) {
+        if (append_fmt(buf, len, pos, "\",\"jobId\":\"") != 0) return -1;
+        append_json_escaped(buf, len, pos, ev->job_id);
+    }
+
+    if (append_fmt(buf, len, pos,
+                   "\",\"timestampUs\":%llu,\"monotonicNs\":%llu,\"cycleCount\":%llu,\"type\":\"%s\",\"priority\":%u",
+                   (unsigned long long)ev->timestamp_us,
+                   (unsigned long long)ev->monotonic_ns,
+                   (unsigned long long)ev->cycle_count,
+                   tv_event_type_name(ev->type),
+                   (unsigned)ev->priority) != 0) return -1;
+
+    if (ev->has_duration) {
+        if (append_fmt(buf, len, pos, ",\"durationUs\":%llu",
+                       (unsigned long long)ev->duration_us) != 0) return -1;
+    }
+    if (ev->has_deadline) {
+        if (append_fmt(buf, len, pos, ",\"relativeDeadlineUs\":%llu,\"absoluteDeadlineUs\":%llu",
+                       (unsigned long long)ev->relative_deadline_us,
+                       (unsigned long long)ev->absolute_deadline_us) != 0) return -1;
+    }
+    if (ev->resource_id[0]) {
+        if (append_fmt(buf, len, pos, ",\"resourceId\":\"") != 0) return -1;
+        append_json_escaped(buf, len, pos, ev->resource_id);
+        if (append_fmt(buf, len, pos, "\"") != 0) return -1;
+    }
+    if (ev->channel_id[0]) {
+        if (append_fmt(buf, len, pos, ",\"channelId\":\"") != 0) return -1;
+        append_json_escaped(buf, len, pos, ev->channel_id);
+        if (append_fmt(buf, len, pos, "\"") != 0) return -1;
+    }
+    if (ev->detail[0]) {
+        if (append_fmt(buf, len, pos, ",\"detail\":\"") != 0) return -1;
+        append_json_escaped(buf, len, pos, ev->detail);
+        if (append_fmt(buf, len, pos, "\"") != 0) return -1;
+    }
+    if (append_fmt(buf, len, pos, ",\"source\":\"qnx\"}") != 0) return -1;
+    return 0;
+}
+
+int tv_proto_format_hello(char *buf, size_t buf_len,
+                          const char *target_id, const char *session_id,
+                          uint64_t seq, const char *auth_token,
+                          const tv_clock_info_t *clock_info,
+                          size_t buffer_capacity,
+                          const tv_task_descriptor_t *tasks, size_t task_count) {
+    size_t pos = 0;
+    if (append_fmt(buf, buf_len, &pos,
+                   "{\"protocolVersion\":\"%s\",\"type\":\"hello\",\"targetId\":\"%s\",\"sessionId\":\"%s\",\"sequenceNumber\":%llu,\"payload\":{\"token\":\"%s\",\"osVersion\":\"QNX Neutrino 8.0.0\",\"architecture\":\"x86_64\",\"clockFrequency\":%llu,\"bufferCapacity\":%zu,\"capabilities\":[\"ClockCycles\",\"CLOCK_MONOTONIC\",\"MsgSend\",\"PTHREAD_PRIO_INHERIT\",\"circular_buffer\"],\"tasks\":[",
+                   TV_PROTOCOL_VERSION, target_id, session_id, (unsigned long long)seq,
+                   auth_token,
+                   (unsigned long long)(clock_info ? clock_info->cycles_per_sec : 0ULL),
+                   buffer_capacity) != 0) return -1;
+
+    for (size_t i = 0; i < task_count; i++) {
+        if (i > 0 && append_fmt(buf, buf_len, &pos, ",") != 0) return -1;
+        if (append_fmt(buf, buf_len, &pos,
+                       "{\"id\":\"%s\",\"name\":\"%s\",\"priority\":%d,\"deadlineUs\":%llu,\"description\":\"%s\"}",
+                       tasks[i].id, tasks[i].name, tasks[i].priority,
+                       (unsigned long long)tasks[i].deadline_us, tasks[i].sched_note) != 0) {
+            return -1;
+        }
+    }
+
+    if (append_fmt(buf, buf_len, &pos, "]}}\n") != 0) return -1;
+    return (int)pos;
+}
+
+int tv_proto_format_heartbeat(char *buf, size_t buf_len,
+                              const char *target_id, const char *session_id,
+                              uint64_t seq, const char *rec_state,
+                              size_t stored, size_t capacity, uint64_t dropped) {
+    int n = snprintf(buf, buf_len,
+                     "{\"protocolVersion\":\"%s\",\"type\":\"heartbeat\",\"targetId\":\"%s\",\"sessionId\":\"%s\",\"sequenceNumber\":%llu,\"payload\":{\"recordingState\":\"%s\",\"bufferStored\":%zu,\"bufferCapacity\":%zu,\"droppedEvents\":%llu}}\n",
+                     TV_PROTOCOL_VERSION, target_id, session_id, (unsigned long long)seq,
+                     rec_state, stored, capacity, (unsigned long long)dropped);
+    return (n > 0 && (size_t)n < buf_len) ? n : -1;
+}
+
+int tv_proto_format_event_batch(char *buf, size_t buf_len,
+                                const char *target_id, const char *session_id,
+                                uint64_t seq, const tv_event_t *events, size_t count) {
+    size_t pos = 0;
+    if (append_fmt(buf, buf_len, &pos,
+                   "{\"protocolVersion\":\"%s\",\"type\":\"event_batch\",\"targetId\":\"%s\",\"sessionId\":\"%s\",\"sequenceNumber\":%llu,\"payload\":{\"nativeDeadlineDetection\":true,\"events\":[",
+                   TV_PROTOCOL_VERSION, target_id, session_id, (unsigned long long)seq) != 0) {
+        return -1;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        if (i > 0 && append_fmt(buf, buf_len, &pos, ",") != 0) return -1;
+        if (append_event_json(buf, buf_len, &pos, &events[i]) != 0) return -1;
+    }
+
+    if (append_fmt(buf, buf_len, &pos, "]}}\n") != 0) return -1;
+    return (int)pos;
+}
+
+int tv_proto_format_incident(char *buf, size_t buf_len,
+                             const char *target_id, const char *session_id,
+                             uint64_t seq, const tv_incident_snapshot_t *snap) {
+    size_t pos = 0;
+    if (append_fmt(buf, buf_len, &pos,
+                   "{\"protocolVersion\":\"%s\",\"type\":\"incident\",\"targetId\":\"%s\",\"sessionId\":\"%s\",\"sequenceNumber\":%llu,\"payload\":{\"id\":\"%s\",\"faultType\":\"%s\",\"affectedTaskId\":\"%s\",\"affectedJobId\":\"%s\",\"expectedDeadlineUs\":%llu,",
+                   TV_PROTOCOL_VERSION, target_id, session_id, (unsigned long long)seq,
+                   snap->incident_id, snap->fault_type, snap->affected_task_id,
+                   snap->affected_job_id) != 0) {
+        return -1;
+    }
+
+    if (snap->has_completion) {
+        if (append_fmt(buf, buf_len, &pos, "\"actualCompletionUs\":%llu,",
+                       (unsigned long long)snap->actual_completion_us) != 0) return -1;
+    } else {
+        if (append_fmt(buf, buf_len, &pos, "\"actualCompletionUs\":null,") != 0) return -1;
+    }
+
+    if (snap->has_overrun) {
+        if (append_fmt(buf, buf_len, &pos, "\"overrunUs\":%llu,",
+                       (unsigned long long)snap->overrun_us) != 0) return -1;
+    } else {
+        if (append_fmt(buf, buf_len, &pos, "\"overrunUs\":null,") != 0) return -1;
+    }
+
+    if (append_fmt(buf, buf_len, &pos,
+                   "\"overflowStats\":{\"capacity\":%zu,\"storedEvents\":%zu,\"overwrittenEvents\":%llu},\"clockInfo\":{\"cyclesPerSec\":%llu,\"clockSource\":\"QNX_ClockCycles\"},\"events\":[",
+                   snap->buffer_capacity, snap->buffer_stored,
+                   (unsigned long long)snap->buffer_overwritten,
+                   (unsigned long long)snap->clock_frequency_hz) != 0) {
+        return -1;
+    }
+
+    for (size_t i = 0; i < snap->event_count; i++) {
+        if (i > 0 && append_fmt(buf, buf_len, &pos, ",") != 0) return -1;
+        if (append_event_json(buf, buf_len, &pos, &snap->events[i]) != 0) return -1;
+    }
+
+    if (append_fmt(buf, buf_len, &pos, "]}}\n") != 0) return -1;
+    return (int)pos;
+}
+
+int tv_proto_format_command_ack(char *buf, size_t buf_len,
+                                const char *target_id, const char *session_id,
+                                uint64_t seq, const char *command_id,
+                                bool accepted, const char *rec_state, const char *message) {
+    int n = snprintf(buf, buf_len,
+                     "{\"protocolVersion\":\"%s\",\"type\":\"command_ack\",\"targetId\":\"%s\",\"sessionId\":\"%s\",\"sequenceNumber\":%llu,\"payload\":{\"commandId\":\"%s\",\"accepted\":%s,\"recordingState\":\"%s\",\"message\":\"%s\"}}\n",
+                     TV_PROTOCOL_VERSION, target_id, session_id, (unsigned long long)seq,
+                     command_id ? command_id : "",
+                     accepted ? "true" : "false",
+                     rec_state ? rec_state : "stopped",
+                     message ? message : "");
+    return (n > 0 && (size_t)n < buf_len) ? n : -1;
+}
