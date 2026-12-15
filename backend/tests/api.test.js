@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import request from 'supertest';
+import env, { loadEnv } from '../src/config/env.js';
 import { closeDatabase, initDatabase } from '../src/config/database.js';
 import { createApp } from '../src/app.js';
 import { targetService } from '../src/services/targetService.js';
@@ -115,7 +116,7 @@ describe('TimeVault RT REST API', () => {
     // With control token but disconnected QNX target -> 503
     const authDisconnected = await request(app)
       .post('/api/recorder/start')
-      .set('x-control-token', process.env.CONTROL_API_TOKEN || 'timevault-local-control-token');
+      .set('x-control-token', env.CONTROL_API_TOKEN);
     expect(authDisconnected.status).toBe(503);
     expect(authDisconnected.body.error.code).toBe('TARGET_DISCONNECTED');
 
@@ -201,6 +202,69 @@ describe('TimeVault RT REST API', () => {
       initDatabase(':memory:');
       incidentService.syncCountersFromDb();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces production env validation, CORS normalization, and mode switch authorization', async () => {
+    // Placeholder secrets must fail fast in production
+    expect(() =>
+      loadEnv({
+        NODE_ENV: 'production',
+        QNX_TARGET_TOKEN: 'replace_with_local_secret',
+        CONTROL_API_TOKEN: 'strong-control-secret-value',
+      })
+    ).toThrow(/QNX_TARGET_TOKEN/);
+
+    expect(() =>
+      loadEnv({
+        NODE_ENV: 'production',
+        QNX_TARGET_TOKEN: 'strong-target-secret-value',
+        CONTROL_API_TOKEN: 'replace_with_control_secret',
+      })
+    ).toThrow(/CONTROL_API_TOKEN/);
+
+    const prodEnv = loadEnv({
+      NODE_ENV: 'production',
+      HOST: undefined,
+      FRONTEND_URL: 'https://timevault-rt.vercel.app/, https://custom.example.com/',
+      DATABASE_PATH: '/var/data/timevault.db',
+      QNX_TARGET_TOKEN: 'strong-target-secret-value',
+      CONTROL_API_TOKEN: 'strong-control-secret-value',
+    });
+    expect(prodEnv.HOST).toBe('0.0.0.0');
+    expect(prodEnv.RESOLVED_DATABASE_PATH).toBe('/var/data/timevault.db');
+    expect(prodEnv.ALLOWED_ORIGINS).toEqual([
+      'https://timevault-rt.vercel.app',
+      'https://custom.example.com',
+    ]);
+
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      // Idempotent Demo Mode sync remains open for public Demo visitors
+      await request(app).post('/api/system/mode').send({ mode: 'demo' }).expect(200);
+
+      // Switching demo -> live in production without control token is rejected
+      const unauthSwitch = await request(app).post('/api/system/mode').send({ mode: 'live' });
+      expect(unauthSwitch.status).toBe(401);
+      expect(unauthSwitch.body.error.code).toBe('UNAUTHORIZED_MODE_SWITCH');
+
+      // With valid control token it succeeds
+      await request(app)
+        .post('/api/system/mode')
+        .set('x-control-token', env.CONTROL_API_TOKEN)
+        .send({ mode: 'live' })
+        .expect(200);
+
+      // Switching back without token is also blocked in live/production
+      await request(app).post('/api/system/mode').send({ mode: 'demo' }).expect(401);
+      await request(app)
+        .post('/api/system/mode')
+        .set('x-control-token', env.CONTROL_API_TOKEN)
+        .send({ mode: 'demo' })
+        .expect(200);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
     }
   });
 });

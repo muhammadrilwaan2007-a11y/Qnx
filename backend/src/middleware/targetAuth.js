@@ -58,3 +58,41 @@ export function requireLiveFaultInjectionEnabled(req, res, next) {
 
   return next();
 }
+
+/**
+ * In production, switching operating mode (e.g. demo <-> live) requires CONTROL_API_TOKEN
+ * so anonymous visitors cannot lock a shared public Demo backend into Live Mode.
+ * Idempotent requests matching the current mode (e.g. Demo Mode syncs) pass through cleanly.
+ */
+export function requireProductionModeAuth(req, res, next) {
+  const status = targetService.getSystemStatus();
+  const requestedMode = req.validatedBody?.mode;
+
+  if (requestedMode && requestedMode === status.mode) {
+    return next();
+  }
+
+  const runtimeEnv = process.env.NODE_ENV || env.NODE_ENV;
+  if (runtimeEnv !== 'production' && status.mode !== 'live') {
+    return next();
+  }
+
+  const headerToken =
+    req.get('x-control-token') ||
+    (req.get('authorization')?.startsWith('Bearer ')
+      ? req.get('authorization').slice(7).trim()
+      : null);
+
+  if (!headerToken || !tokenMatch(headerToken, env.CONTROL_API_TOKEN)) {
+    return res.status(401).json({
+      success: false,
+      error: {
+        code: 'UNAUTHORIZED_MODE_SWITCH',
+        message:
+          'Valid control authorization token is required to switch system mode in Live QNX Mode or production.',
+      },
+    });
+  }
+
+  return next();
+}

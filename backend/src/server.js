@@ -90,6 +90,7 @@ export function wireSubsystemCallbacks() {
 export async function startServer({
   httpPort = env.PORT,
   httpHost = env.HOST,
+  tcpEnabled = env.TCP_ENABLED,
   tcpPort = env.TCP_PORT,
   tcpHost = env.TCP_HOST,
   dbPath = env.RESOLVED_DATABASE_PATH,
@@ -115,7 +116,11 @@ export async function startServer({
   const httpServer = http.createServer(app);
   socketServer.attach(httpServer);
 
-  await tcpServer.start({ host: tcpHost, port: tcpPort });
+  if (tcpEnabled) {
+    await tcpServer.start({ host: tcpHost, port: tcpPort });
+  } else {
+    logger.info('QNX TCP ingestion listener disabled by configuration (TCP_ENABLED=false)');
+  }
   targetService.startHeartbeatMonitor();
 
   if (enableSimLoop) {

@@ -4,6 +4,9 @@
   "description": "TimeVault RT Node.js host ingestion, analysis, REST, and Socket.IO backend",
   "type": "module",
   "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "main": "src/server.js",
   "scripts": {
     "dev": "node --watch src/server.js",

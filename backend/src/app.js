@@ -19,13 +19,17 @@ import reportRoutes from './routes/reportRoutes.js';
 export function createApp() {
   const app = express();
 
+  if (env.NODE_ENV === 'production') {
+    app.set('trust proxy', 1);
+  }
   app.disable('x-powered-by');
   app.use(helmet());
   app.use(
     cors({
       origin(origin, callback) {
         if (!origin) return callback(null, true);
-        if (env.ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
+        const normalized = origin.replace(/\/+$/, '');
+        if (env.ALLOWED_ORIGINS.includes(normalized)) return callback(null, true);
         return callback(null, false);
       },
       methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],

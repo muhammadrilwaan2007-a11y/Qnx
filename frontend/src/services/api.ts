@@ -16,7 +16,7 @@ function resolveDefaultApiUrl(): string {
 
 export const apiClient = axios.create({
   baseURL: resolveDefaultApiUrl(),
-  timeout: 6000,
+  timeout: 15000,
   headers: {
     'Content-Type': 'application/json',
   },

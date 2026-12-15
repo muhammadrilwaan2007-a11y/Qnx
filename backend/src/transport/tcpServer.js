@@ -107,6 +107,7 @@ class TcpIngestionServer {
   getStatus() {
     const addr = this.server?.address();
     return {
+      enabled: env.TCP_ENABLED,
       listening: this.isListening(),
       host: addr && typeof addr === 'object' ? addr.address : env.TCP_HOST,
       port: addr && typeof addr === 'object' ? addr.port : env.TCP_PORT,

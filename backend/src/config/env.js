@@ -8,13 +8,23 @@ const backendRoot = path.resolve(__dirname, '../..');
 
 dotenv.config({ path: path.join(backendRoot, '.env') });
 
+const PLACEHOLDER_SECRETS = new Set([
+  'replace_with_local_secret',
+  'replace_with_control_secret',
+  'change_me',
+]);
+
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
-  HOST: z.string().min(1).default('127.0.0.1'),
+  HOST: z.string().min(1).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 
   FRONTEND_URL: z.string().min(1).default('http://localhost:5173'),
 
+  TCP_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? true : v !== 'false')),
   TCP_HOST: z.string().min(1).default('0.0.0.0'),
   TCP_PORT: z.coerce.number().int().min(0).max(65535).default(7000),
   QNX_TARGET_TOKEN: z.string().min(1).default('replace_with_local_secret'),
@@ -53,20 +63,40 @@ export function loadEnv(overrides = {}) {
     throw new Error(`Invalid environment configuration: ${details}`);
   }
 
+  const data = parsed.data;
+  const resolvedHost =
+    data.HOST || (data.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+
+  if (data.NODE_ENV === 'production') {
+    if (PLACEHOLDER_SECRETS.has(data.QNX_TARGET_TOKEN)) {
+      throw new Error(
+        'Invalid environment configuration: QNX_TARGET_TOKEN must be set to a strong non-placeholder secret in production.'
+      );
+    }
+    if (PLACEHOLDER_SECRETS.has(data.CONTROL_API_TOKEN)) {
+      throw new Error(
+        'Invalid environment configuration: CONTROL_API_TOKEN must be set to a strong non-placeholder secret in production.'
+      );
+    }
+  }
+
   const resolvedDbPath =
-    parsed.data.DATABASE_PATH === ':memory:'
+    data.DATABASE_PATH === ':memory:'
       ? ':memory:'
-      : path.isAbsolute(parsed.data.DATABASE_PATH)
-        ? parsed.data.DATABASE_PATH
-        : path.resolve(backendRoot, parsed.data.DATABASE_PATH);
+      : path.isAbsolute(data.DATABASE_PATH)
+        ? data.DATABASE_PATH
+        : path.resolve(backendRoot, data.DATABASE_PATH);
+
+  const allowedOrigins = data.FRONTEND_URL.split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter((s) => Boolean(s) && s !== '*');
 
   return {
-    ...parsed.data,
+    ...data,
+    HOST: resolvedHost,
     BACKEND_ROOT: backendRoot,
     RESOLVED_DATABASE_PATH: resolvedDbPath,
-    ALLOWED_ORIGINS: parsed.data.FRONTEND_URL.split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    ALLOWED_ORIGINS: allowedOrigins,
   };
 }
 

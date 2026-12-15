@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: timevault-rt-backend
+    runtime: node
+    rootDir: backend
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm run db:migrate && npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: timevault-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: FRONTEND_URL
+        sync: false
+      - key: TCP_ENABLED
+        value: "true"
+      - key: TCP_HOST
+        value: 0.0.0.0
+      - key: TCP_PORT
+        value: "7000"
+      - key: DATABASE_PATH
+        value: /var/data/timevault.db
+      - key: DEFAULT_MODE
+        value: demo
+      - key: ENABLE_LIVE_FAULT_INJECTION
+        value: "false"
+      - key: QNX_TARGET_TOKEN
+        sync: false
+      - key: CONTROL_API_TOKEN
+        sync: false
+      - key: AI_ENABLED
+        value: "false"

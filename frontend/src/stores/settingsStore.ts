@@ -59,6 +59,24 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'timevault-rt-settings',
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<SettingsState> | undefined) ?? {};
+        const merged = { ...currentState, ...persisted };
+        const isLocalHost =
+          typeof window !== 'undefined' &&
+          (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+        // Never let a stale persisted localhost URL override configured production VITE_API_URL/VITE_SOCKET_URL
+        if (!isLocalHost) {
+          if (merged.apiUrl?.includes('localhost') || merged.apiUrl?.includes('127.0.0.1')) {
+            merged.apiUrl = DEFAULT_API_URL;
+          }
+          if (merged.socketUrl?.includes('localhost') || merged.socketUrl?.includes('127.0.0.1')) {
+            merged.socketUrl = DEFAULT_SOCKET_URL;
+          }
+        }
+        return merged;
+      },
     }
   )
 );
